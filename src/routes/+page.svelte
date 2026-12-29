@@ -1,12 +1,45 @@
+<script lang="ts">
+	import { verdictOf } from '#lib/core/analysis.ts';
+	import { EXPERIMENTS } from '#lib/core/generator.ts';
+
+	const list = EXPERIMENTS.map((experiment) => ({ experiment, ...verdictOf(experiment) }));
+</script>
+
 <svelte:head>
-	<title>evalscope</title>
+	<title>Experiments - evalscope</title>
 </svelte:head>
 
-<h1>evalscope</h1>
+<h1>Experiments</h1>
 
 <p>
-	A reader for experiment results: effect estimates with intervals for A/B tests and model-run
-	comparisons.
+	All data on this page is invented. The 36 experiments (24 A/B tests and 12 model-run comparisons)
+	are generated in the page from a fixed seed.
 </p>
 
-<p>All data on this page is invented.</p>
+<p>
+	How to read the verdict: for an A/B test, it says whether the 95% interval of the difference in
+	means (normal approximation) excludes zero. For model runs, it says whether the two
+	configurations' 95% intervals across 5 seeds overlap.
+</p>
+
+<div class="scroll">
+	<table>
+		<caption>Experiments</caption>
+		<thead>
+			<tr>
+				<th scope="col">Experiment</th>
+				<th scope="col">Kind</th>
+				<th scope="col">Verdict</th>
+			</tr>
+		</thead>
+		<tbody>
+			{#each list as { experiment, verdict, warning } (experiment.id)}
+				<tr>
+					<th scope="row">{experiment.name}</th>
+					<td>{experiment.kind === 'ab' ? 'A/B test' : 'Model runs'}</td>
+					<td>{verdict}{#if warning}. {warning}.{/if}</td>
+				</tr>
+			{/each}
+		</tbody>
+	</table>
+</div>
