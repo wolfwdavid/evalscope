@@ -192,7 +192,8 @@ test('an A/B verdict agrees with its interval and sits beside the naive reading'
 test('the sample-ratio check is stated in words', async ({ page }) => {
 	await ready(page, './experiments/ab-01');
 	const arms = await rows(page, 'Arms');
-	const text = (await page.getByTestId('srm').textContent()) ?? '';
+	// The source wraps this paragraph over several lines; a reader sees single spaces.
+	const text = ((await page.getByTestId('srm').textContent()) ?? '').replace(/\s+/g, ' ');
 	for (const part of [
 		'Observed split',
 		arms[0][1],

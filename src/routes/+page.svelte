@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { resolve } from '$app/paths';
 	import { verdictOf } from '#lib/core/analysis.ts';
 	import { EXPERIMENTS } from '#lib/core/generator.ts';
 
@@ -35,7 +36,9 @@
 		<tbody>
 			{#each list as { experiment, verdict, warning } (experiment.id)}
 				<tr>
-					<th scope="row">{experiment.name}</th>
+					<th scope="row">
+						<a href={resolve('/experiments/[id]', { id: experiment.id })}>{experiment.name}</a>
+					</th>
 					<td>{experiment.kind === 'ab' ? 'A/B test' : 'Model runs'}</td>
 					<td>{verdict}{#if warning}. {warning}.{/if}</td>
 				</tr>
