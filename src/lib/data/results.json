@@ -1,0 +1,129 @@
+{
+	"design": {
+		"ab": {
+			"seed": 20261229,
+			"bootstrapSeed": 20270000,
+			"perArm": 200,
+			"experiments": 1000,
+			"effects": [
+				0,
+				5,
+				10
+			],
+			"bootstrapResamples": 999,
+			"bootstrapExperiments": 1000
+		},
+		"paired": {
+			"seed": 20261230,
+			"seeds": 5,
+			"comparisons": 1000,
+			"differences": [
+				0,
+				25
+			]
+		}
+	},
+	"methods": [
+		{
+			"id": "normal",
+			"name": "Normal approximation",
+			"sets": [
+				{
+					"effect": 0,
+					"of": 1000,
+					"covered": 943,
+					"excludesZero": 57,
+					"notDefined": 0
+				},
+				{
+					"effect": 5,
+					"of": 1000,
+					"covered": 952,
+					"excludesZero": 251,
+					"notDefined": 0
+				},
+				{
+					"effect": 10,
+					"of": 1000,
+					"covered": 950,
+					"excludesZero": 767,
+					"notDefined": 0
+				}
+			]
+		},
+		{
+			"id": "bootstrap",
+			"name": "Percentile bootstrap, 999 resamples",
+			"sets": [
+				{
+					"effect": 0,
+					"of": 1000,
+					"covered": 941,
+					"excludesZero": 59,
+					"notDefined": 0
+				},
+				{
+					"effect": 5,
+					"of": 1000,
+					"covered": 952,
+					"excludesZero": 243,
+					"notDefined": 0
+				},
+				{
+					"effect": 10,
+					"of": 1000,
+					"covered": 948,
+					"excludesZero": 757,
+					"notDefined": 0
+				}
+			]
+		},
+		{
+			"id": "cuped",
+			"name": "CUPED, normal approximation",
+			"sets": [
+				{
+					"effect": 0,
+					"of": 1000,
+					"covered": 951,
+					"excludesZero": 49,
+					"notDefined": 0
+				},
+				{
+					"effect": 5,
+					"of": 1000,
+					"covered": 947,
+					"excludesZero": 570,
+					"notDefined": 0
+				},
+				{
+					"effect": 10,
+					"of": 1000,
+					"covered": 959,
+					"excludesZero": 995,
+					"notDefined": 0
+				}
+			]
+		},
+		{
+			"id": "paired",
+			"name": "Paired, Student t, 4 degrees of freedom",
+			"sets": [
+				{
+					"effect": 0,
+					"of": 1000,
+					"covered": 941,
+					"excludesZero": 59,
+					"notDefined": 0
+				},
+				{
+					"effect": 25,
+					"of": 1000,
+					"covered": 937,
+					"excludesZero": 675,
+					"notDefined": 0
+				}
+			]
+		}
+	]
+}
