@@ -32,9 +32,9 @@ const AB_VERDICTS = [
 	'Not distinguishable from noise'
 ];
 const MODEL_RUN_VERDICTS = [
-	'Intervals do not overlap: B is higher',
-	'Intervals do not overlap: B is lower',
-	'Intervals overlap: no difference can be claimed from them'
+	'Distinguishable from noise: B is higher',
+	'Distinguishable from noise: B is lower',
+	'Not distinguishable from noise'
 ];
 const NOT_DEFINED = 'Not defined: too little data or no variation';
 
@@ -117,7 +117,11 @@ function integer(text: string): number {
 }
 
 const verdict = (page: Page) => page.getByTestId('verdict');
-const chart = (page: Page) => page.locator('figure svg[role="img"]');
+const chart = (page: Page, name: string) => page.getByRole('img', { name, exact: true });
+const AB_CHART = 'Difference in means with its 95% interval';
+const MEANS_CHART = 'Mean across seeds with its 95% interval';
+const PAIRED_CHART = 'Paired difference with its 95% interval';
+const ESTIMATE_HEADERS = ['Estimate', 'Method', 'Value', '95% lower', '95% upper', 'Width'];
 const path = (page: Page) => new URL(page.url()).pathname;
 const pad = (n: number) => String(n).padStart(2, '0');
 const IDS = [
@@ -143,6 +147,7 @@ test('every experiment has its own address', async ({ page }) => {
 		await ready(page, link.href);
 		await expect(page.getByRole('heading', { level: 1 })).toHaveText(link.name);
 		expect(path(page)).toBe(`/evalscope/experiments/${IDS[i]}`);
+		expect(await page.locator('body').innerText()).not.toMatch(/NaN|undefined|Infinity/);
 	}
 });
 
@@ -158,7 +163,7 @@ test('an A/B experiment shows arms, difference, interval and chart', async ({ pa
 		decimal(row[2]);
 	}
 	const estimates = await rows(page, 'Estimates');
-	expect(estimates).toHaveLength(1);
+	expect(estimates).toHaveLength(3);
 	const [label, method, valueText, lowerText, upperText] = estimates[0];
 	expect(label).toBe('Difference in means (treatment minus control)');
 	expect(method).toBe('Normal approximation');
@@ -166,9 +171,9 @@ test('an A/B experiment shows arms, difference, interval and chart', async ({ pa
 	expect(decimal(lowerText)).toBeLessThanOrEqual(value);
 	expect(value).toBeLessThanOrEqual(decimal(upperText));
 	expect(Math.abs(value - (decimal(arms[1][2]) - decimal(arms[0][2])))).toBeLessThanOrEqual(0.011);
-	const drawn = (await chart(page).textContent()) ?? '';
+	const drawn = (await chart(page, AB_CHART).textContent()) ?? '';
 	for (const text of [valueText, lowerText, upperText]) expect(drawn).toContain(text);
-	await expect(chart(page)).toHaveAttribute('aria-label', /\S/);
+	await expect(chart(page, AB_CHART)).toHaveAttribute('aria-label', /\S/);
 });
 
 test('an A/B verdict agrees with its interval and sits beside the naive reading', async ({
@@ -227,9 +232,13 @@ test('a model-run experiment shows every seed and both intervals', async ({ page
 	const seeds = await rows(page, 'Results by seed');
 	expect(seeds.map((row) => row[0])).toEqual(['1', '2', '3', '4', '5']);
 	const estimates = await rows(page, 'Estimates');
-	expect(estimates.map((row) => row[0])).toEqual(['Configuration A', 'Configuration B']);
-	const drawn = (await chart(page).textContent()) ?? '';
-	for (const [i, [, method, valueText, lowerText, upperText]] of estimates.entries()) {
+	expect(estimates.map((row) => row[0])).toEqual([
+		'Configuration A',
+		'Configuration B',
+		'Paired difference (B minus A)'
+	]);
+	const drawn = (await chart(page, MEANS_CHART).textContent()) ?? '';
+	for (const [i, [, method, valueText, lowerText, upperText]] of estimates.slice(0, 2).entries()) {
 		expect(method).toBe('Student t, 4 degrees of freedom');
 		const average = seeds.reduce((total, row) => total + integer(row[i + 1]), 0) / 5;
 		const value = decimal(valueText);
@@ -296,5 +305,124 @@ test('no true effect is shown on a detail page', async ({ page }) => {
 		await ready(page, `./experiments/${id}`);
 		await expect(page.getByRole('heading', { level: 1 })).not.toHaveText('');
 		expect(await page.locator('body').innerText()).not.toMatch(/true (effect|difference)|truth/i);
+	}
+});
+
+test('the bootstrap interval sits beside the normal one', async ({ page }) => {
+	await ready(page, './experiments/ab-01');
+	await expect(
+		page.getByRole('table', { name: 'Estimates' }).getByRole('columnheader')
+	).toHaveText(ESTIMATE_HEADERS);
+	const estimates = await rows(page, 'Estimates');
+	const [label, method, valueText, lowerText, upperText] = estimates[1];
+	expect(label).toBe('Difference in means, bootstrap interval');
+	expect(method).toBe('Percentile bootstrap, 999 resamples');
+	expect(valueText).toBe(estimates[0][2]);
+	const value = decimal(valueText);
+	expect(decimal(lowerText)).toBeLessThanOrEqual(value);
+	expect(value).toBeLessThanOrEqual(decimal(upperText));
+	await expect(page.getByTestId('bootstrap')).toBeVisible();
+	await expect(page.getByTestId('bootstrap')).toHaveText(
+		'The bootstrap interval comes from 999 resamples of each arm, drawn with a fixed seed, so it is the same on every reload.'
+	);
+	const drawn = (await chart(page, AB_CHART).textContent()) ?? '';
+	for (const row of ['Normal', 'Bootstrap', 'CUPED']) expect(drawn).toContain(`${row}:`);
+	for (const text of [valueText, lowerText, upperText]) expect(drawn).toContain(text);
+});
+
+test('the bootstrap interval is the same after a reload', async ({ page }) => {
+	await ready(page, './experiments/ab-01');
+	const before = await rows(page, 'Estimates');
+	expect(before).toHaveLength(3);
+	await page.reload();
+	await page.locator('main[data-ready]').waitFor();
+	expect(await rows(page, 'Estimates')).toEqual(before);
+});
+
+test('the CUPED-adjusted estimate sits beside the unadjusted one with both widths', async ({
+	page
+}) => {
+	await ready(page, './experiments/ab-01');
+	const estimates = await rows(page, 'Estimates');
+	expect(estimates).toHaveLength(3);
+	expect(estimates[2][0]).toBe('Difference in means, adjusted with the pre-experiment covariate');
+	expect(estimates[2][1]).toBe('CUPED, normal approximation');
+	for (const [, , , lowerText, upperText, widthText] of estimates) {
+		const gap = decimal(upperText) - decimal(lowerText);
+		expect(Math.abs(decimal(widthText) - gap)).toBeLessThanOrEqual(0.011);
+	}
+	const text = ((await page.getByTestId('cuped').textContent()) ?? '').replace(/\s+/g, ' ');
+	expect(text).toContain('coefficient');
+	expect(text).toContain(`Interval width: ${estimates[0][5]} unadjusted, ${estimates[2][5]} adjusted.`);
+});
+
+// What one seed's difference says on its own.
+function alone(difference: number): string {
+	if (difference > 0) return 'B is higher';
+	if (difference < 0) return 'B is lower';
+	return 'No difference';
+}
+
+test('a model-run experiment shows the paired comparison', async ({ page }) => {
+	await ready(page, './experiments/mr-01');
+	await expect(
+		page.getByRole('table', { name: 'Results by seed' }).getByRole('columnheader')
+	).toHaveText([
+		'Seed',
+		'Configuration A',
+		'Configuration B',
+		'Difference (B minus A)',
+		'This seed alone'
+	]);
+	await expect(
+		page.getByRole('table', { name: 'Estimates' }).getByRole('columnheader')
+	).toHaveText(ESTIMATE_HEADERS);
+	const seeds = await rows(page, 'Results by seed');
+	expect(seeds).toHaveLength(5);
+	let total = 0;
+	for (const row of seeds) {
+		expect(row[3]).toMatch(/^-?\d+$/);
+		expect(Number(row[3])).toBe(integer(row[2]) - integer(row[1]));
+		total += Number(row[3]);
+	}
+	const [label, method, valueText, lowerText, upperText, widthText] = (
+		await rows(page, 'Estimates')
+	)[2];
+	expect(label).toBe('Paired difference (B minus A)');
+	expect(method).toBe('Paired, Student t, 4 degrees of freedom');
+	expect(Math.abs(decimal(valueText) - total / 5)).toBeLessThanOrEqual(0.0051);
+	const lower = decimal(lowerText);
+	const upper = decimal(upperText);
+	expect(Math.abs(decimal(widthText) - (upper - lower))).toBeLessThanOrEqual(0.011);
+	let expected = 'Not distinguishable from noise';
+	if (lower > 0) expected = 'Distinguishable from noise: B is higher';
+	else if (upper < 0) expected = 'Distinguishable from noise: B is lower';
+	const shown = ((await verdict(page).textContent()) ?? '').replace(/\s+/g, ' ').trim();
+	expect(shown).toBe(`${expected}. This reading pairs the two configurations seed by seed.`);
+	const overlap = ((await page.getByTestId('overlap').textContent()) ?? '').trim();
+	expect(overlap.startsWith('Read as two separate intervals:')).toBe(true);
+	const drawn = (await chart(page, PAIRED_CHART).textContent()) ?? '';
+	expect(drawn).toContain('B minus A:');
+	for (const text of [valueText, lowerText, upperText]) expect(drawn).toContain(text);
+});
+
+test('each seed alone and the count that disagree', async ({ page }) => {
+	for (const id of ['mr-01', 'mr-12']) {
+		await ready(page, `./experiments/${id}`);
+		const seeds = await rows(page, 'Results by seed');
+		expect(seeds).toHaveLength(5);
+		for (const row of seeds) expect(row[4], id).toBe(alone(Number(row[3])));
+		const shown = ((await verdict(page).textContent()) ?? '').trim();
+		let all = 'No difference';
+		if (shown.startsWith('Distinguishable from noise: B is higher')) all = 'B is higher';
+		else if (shown.startsWith('Distinguishable from noise: B is lower')) all = 'B is lower';
+		else expect(shown.startsWith('Not distinguishable from noise'), id).toBe(true);
+		const count = seeds.filter((row) => row[4] !== all).length;
+		const text = ((await page.getByTestId('disagree').textContent()) ?? '')
+			.replace(/\s+/g, ' ')
+			.trim();
+		expect(text, id).toBe(
+			`${count} of 5 seeds, read alone, disagree with the verdict from all seeds.`
+		);
 	}
 });
