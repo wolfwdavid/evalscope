@@ -82,7 +82,8 @@ describe('theme colours', () => {
 			'routes/+layout.svelte',
 			'routes/+page.svelte',
 			'routes/experiments/[id]/+page.svelte',
-			'routes/calibration/+page.svelte'
+			'routes/calibration/+page.svelte',
+			'routes/paste/+page.svelte'
 		]) {
 			expect(files.some((file) => file.endsWith(name)), name).toBe(true);
 		}

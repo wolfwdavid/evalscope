@@ -23,6 +23,7 @@
 <nav aria-label="Pages">
 	<a href={resolve('/')}>All experiments</a>
 	<a href={resolve('/calibration')}>Calibration</a>
+	<a href={resolve('/paste')}>Your own numbers</a>
 </nav>
 
 <main id="main" tabindex="-1" bind:this={main}>

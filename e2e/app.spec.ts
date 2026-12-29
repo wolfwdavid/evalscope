@@ -264,8 +264,8 @@ test('everything is reachable from the keyboard with a visible focus indicator',
 	page
 }) => {
 	await ready(page);
-	// The stops: the skip link, the navigation links, the two filters and the 36 experiments.
-	const STOPS = 41;
+	// The stops: the skip link, the three navigation links, the two filters and the 36 experiments.
+	const STOPS = 42;
 	await expect(page.locator('a[href], select')).toHaveCount(STOPS);
 	await expect(page.locator('select')).toHaveCount(2);
 	await expect(page.getByRole('table', { name: 'Experiments' }).locator('tbody a[href]')).toHaveCount(
@@ -457,7 +457,7 @@ test('the calibration page is linked from every page', async ({ page }) => {
 	for (const start of ['./', './experiments/ab-01']) {
 		await ready(page, start);
 		const links = page.getByRole('navigation', { name: 'Pages' }).getByRole('link');
-		await expect(links).toHaveText(['All experiments', 'Calibration']);
+		await expect(links).toHaveText(['All experiments', 'Calibration', 'Your own numbers']);
 		await links.nth(1).click();
 		await expect(page.getByRole('heading', { level: 1 })).toHaveText('Calibration');
 		await page.locator('main[data-ready]').waitFor();
@@ -720,7 +720,13 @@ async function oneStatusRegion(page: Page, label: string) {
 }
 
 test('one status region', async ({ page }) => {
-	for (const start of ['./', './experiments/ab-05', './experiments/mr-01', './calibration']) {
+	for (const start of [
+		'./',
+		'./experiments/ab-05',
+		'./experiments/mr-01',
+		'./calibration',
+		'./paste'
+	]) {
 		await ready(page, start);
 		await oneStatusRegion(page, start);
 		await expect(page.getByRole('status'), start).toHaveText('');
@@ -730,4 +736,172 @@ test('one status region', async ({ page }) => {
 	await kindFilter(page).selectOption('Model runs');
 	await expect(page.getByRole('status')).toHaveText(showing(12));
 	await oneStatusRegion(page, 'after a filter change');
+});
+
+const FIVE_ROWS = '10\t13\n12\t15\n14\t17\n16\t19\n18\t21';
+const PASTE_LABEL = 'Two columns of numbers: control, then treatment';
+const PASTE_ESTIMATES = 'Estimates for your numbers';
+const pasteBox = (page: Page) => page.getByRole('textbox', { name: PASTE_LABEL });
+
+async function analyse(page: Page, pasted: string) {
+	await pasteBox(page).fill(pasted);
+	await page.getByRole('button', { name: 'Analyse' }).click();
+}
+
+test('paste two columns and get the reading', async ({ page }) => {
+	await ready(page, './paste');
+	await expect(page).toHaveTitle('Your own numbers - evalscope');
+	await expect(page.getByRole('heading', { level: 1 })).toHaveText('Your own numbers');
+	expect(await text(page, 'privacy')).toBe(
+		'Your numbers stay in this page. They are not stored and not sent anywhere, and reloading the page clears them.'
+	);
+	await expect(pasteBox(page)).toHaveAccessibleDescription(
+		'One row per line, the two values separated by a tab, a comma or a semicolon. A cell may be left empty when one column is shorter. Numbers only, no header row; at most 5,000 rows.'
+	);
+	await expect(page.getByRole('heading', { level: 2 })).toHaveCount(0);
+	await analyse(page, FIVE_ROWS);
+	await expect(page.getByRole('heading', { level: 2 })).toHaveText('Reading of your numbers');
+	expect(await text(page, 'unpublished')).toBe(
+		'This reading is not part of the published calibration numbers.'
+	);
+	expect(await text(page, 'paste-verdict')).toBe('Not distinguishable from noise.');
+	expect((await text(page, 'paste-naive')).startsWith('Naive reading: treatment mean is higher')).toBe(
+		true
+	);
+	await expect(page.getByRole('table', { name: 'Your columns' }).getByRole('columnheader')).toHaveText([
+		'Column',
+		'Values',
+		'Mean'
+	]);
+	expect(await rows(page, 'Your columns')).toEqual([
+		['Control', '5', '14.00'],
+		['Treatment', '5', '17.00']
+	]);
+	await expect(
+		page.getByRole('table', { name: PASTE_ESTIMATES }).getByRole('columnheader')
+	).toHaveText(ESTIMATE_HEADERS);
+	const estimates = await rows(page, PASTE_ESTIMATES);
+	expect(estimates).toHaveLength(2);
+	// Standard error sqrt(10 / 5 + 10 / 5) = 2, so the bounds are 3 minus and plus 3.92.
+	expect(estimates[0]).toEqual([
+		'Difference in means (treatment minus control)',
+		'Normal approximation',
+		'3.00',
+		'-0.92',
+		'6.92',
+		'7.84'
+	]);
+	expect(estimates[1].slice(0, 3)).toEqual([
+		'Difference in means, bootstrap interval',
+		'Percentile bootstrap, 999 resamples',
+		'3.00'
+	]);
+	expect(decimal(estimates[1][3])).toBeLessThanOrEqual(3);
+	expect(decimal(estimates[1][4])).toBeGreaterThanOrEqual(3);
+	await expect(page.getByRole('status')).toHaveText(
+		'Analysed 5 control and 5 treatment values. Not distinguishable from noise.'
+	);
+	await expect(pasteBox(page)).not.toHaveAttribute('aria-invalid', 'true');
+	expect(path(page)).toBe('/evalscope/paste');
+});
+
+test('the same numbers give the same reading again', async ({ page }) => {
+	await ready(page, './paste');
+	await analyse(page, FIVE_ROWS);
+	await expect(page.getByRole('status')).toContainText('Analysed 5 control');
+	const before = [await rows(page, 'Your columns'), await rows(page, PASTE_ESTIMATES)];
+	expect(before[1]).toHaveLength(2);
+	await page.getByRole('button', { name: 'Analyse' }).click();
+	await expect(page.getByRole('status')).toContainText('Analysed 5 control');
+	expect([await rows(page, 'Your columns'), await rows(page, PASTE_ESTIMATES)]).toEqual(before);
+});
+
+test('input that cannot be analysed is refused with the row and the problem', async ({ page }) => {
+	await ready(page, './paste');
+	await analyse(page, '1\t2\nabc\t3\n4\t5');
+	const error = 'Row 2, control column: "abc" is not a number';
+	await expect(page.getByTestId('paste-error')).toHaveText(error);
+	await expect(pasteBox(page)).toHaveAttribute('aria-invalid', 'true');
+	await expect(pasteBox(page)).toBeFocused();
+	await expect(page.getByRole('status')).toHaveText(error);
+	await expect(page.getByRole('heading', { level: 2 })).toHaveCount(0);
+	await expect(page.getByRole('table')).toHaveCount(0);
+
+	await analyse(page, '1\t2\n3\t\n4\t');
+	await expect(page.getByTestId('paste-error')).toHaveText(
+		'Treatment column: at least two values are needed, found 1'
+	);
+
+	// A good paste clears the error; a later bad one removes the reading.
+	await analyse(page, FIVE_ROWS);
+	await expect(page.getByRole('heading', { level: 2 })).toHaveText('Reading of your numbers');
+	await expect(page.getByTestId('paste-error')).toHaveCount(0);
+	await expect(pasteBox(page)).not.toHaveAttribute('aria-invalid', 'true');
+	await analyse(page, '1 2 3');
+	await expect(page.getByTestId('paste-error')).toHaveText('Row 1: expected two columns, found 3');
+	await expect(page.getByRole('heading', { level: 2 })).toHaveCount(0);
+	await expect(page.getByTestId('paste-verdict')).toHaveCount(0);
+	await expect(page.getByRole('table')).toHaveCount(0);
+});
+
+test('pasted markup is shown as text', async ({ page }) => {
+	const dialogs: string[] = [];
+	page.on('dialog', (dialog) => {
+		dialogs.push(dialog.message());
+		void dialog.dismiss();
+	});
+	await ready(page, './paste');
+	await analyse(page, '<img src=x onerror=alert(1)>\t5\n1\t2');
+	await expect(page.getByTestId('paste-error')).toHaveText(
+		'Row 1, control column: "<img src=x onerror=a" is not a number'
+	);
+	await expect(page.locator('main img, main script')).toHaveCount(0);
+	await expect(page.getByRole('status')).toContainText('<img src=x onerror=a');
+	await expect(page.locator('[role="status"] *')).toHaveCount(0);
+	expect(dialogs).toEqual([]);
+});
+
+test('too much data is refused', async ({ page }) => {
+	await ready(page, './paste');
+	await analyse(page, Array.from({ length: 5001 }, () => '1\t2').join('\n'));
+	await expect(page.getByTestId('paste-error')).toHaveText(
+		'Too much data: at most 5000 rows, found 5001'
+	);
+	await expect(page.getByRole('table')).toHaveCount(0);
+});
+
+test('pasted numbers never leave the page and are not kept', async ({ page }) => {
+	await ready(page, './paste');
+	const requests: string[] = [];
+	page.on('request', (request) => requests.push(request.url()));
+	await analyse(page, FIVE_ROWS);
+	await expect(page.getByRole('status')).toContainText('Analysed 5 control');
+	await expect(page.getByRole('table', { name: PASTE_ESTIMATES })).toBeVisible();
+	expect(requests).toEqual([]);
+	expect(
+		await page.evaluate(() => [localStorage.length, sessionStorage.length, document.cookie])
+	).toEqual([0, 0, '']);
+	expect(path(page)).toBe('/evalscope/paste');
+	expect(new URL(page.url()).search + new URL(page.url()).hash).toBe('');
+	await page.reload();
+	await page.locator('main[data-ready]').waitFor();
+	await expect(pasteBox(page)).toHaveValue('');
+	await expect(page.getByRole('heading', { level: 2 })).toHaveCount(0);
+	await expect(page.getByRole('table')).toHaveCount(0);
+	// Whatever the framework keeps across a reload, it holds none of the pasted numbers.
+	const kept = await page.evaluate(() =>
+		JSON.stringify([{ ...localStorage }, { ...sessionStorage }, document.cookie])
+	);
+	expect(kept).not.toMatch(/1[0-9]\\t|\b(13|15|17|19|21)\b/);
+});
+
+test('the paste page is linked from every page', async ({ page }) => {
+	for (const start of ['./', './experiments/ab-01', './calibration']) {
+		await ready(page, start);
+		const links = page.getByRole('navigation', { name: 'Pages' }).getByRole('link');
+		await expect(links).toHaveText(['All experiments', 'Calibration', 'Your own numbers']);
+		await links.nth(2).click();
+		await expect(page.getByRole('heading', { level: 1 })).toHaveText('Your own numbers');
+		expect(path(page)).toBe('/evalscope/paste');
+	}
 });
