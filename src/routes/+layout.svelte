@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { resolve } from '$app/paths';
 	import favicon from '#lib/assets/favicon.svg';
 	import '#lib/ui/theme.css';
 	import type { LayoutProps } from './$types';
@@ -17,6 +18,10 @@
 </svelte:head>
 
 <a href="#main">Skip to main content</a>
+
+<nav aria-label="Pages">
+	<a href={resolve('/')}>All experiments</a>
+</nav>
 
 <main id="main" tabindex="-1" bind:this={main}>
 	{@render children()}

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
-	import { analyseAb } from '#lib/core/analysis.ts';
+	import { analyseAb, analyseModelRun } from '#lib/core/analysis.ts';
 	import { AB_METRIC, EXPERIMENTS, MODEL_RUN_METRIC } from '#lib/core/generator.ts';
 	import { CHI2_1DF_001, fmt } from '#lib/core/stats.ts';
 	import IntervalChart from '#lib/ui/IntervalChart.svelte';
@@ -9,6 +9,9 @@
 	// The id from the address is only compared with the known ids; it is never written out.
 	const experiment = $derived(EXPERIMENTS.find((e) => e.id === page.params.id));
 	const ab = $derived(experiment?.kind === 'ab' ? analyseAb(experiment) : null);
+	const runs = $derived(
+		experiment?.kind === 'model-run' ? { experiment, reading: analyseModelRun(experiment) } : null
+	);
 </script>
 
 <svelte:head>
@@ -112,6 +115,74 @@
 				Failed: the split differs from the intended one.
 			{/if}
 		</p>
+	{:else if runs}
+		<p data-testid="verdict">
+			{runs.reading.verdict}. This reading only asks whether the two intervals overlap.
+		</p>
+
+		<div class="scroll">
+			<table>
+				<caption>Results by seed</caption>
+				<thead>
+					<tr>
+						<th scope="col">Seed</th>
+						<th scope="col">Configuration A</th>
+						<th scope="col">Configuration B</th>
+					</tr>
+				</thead>
+				<tbody>
+					{#each runs.experiment.a as result, i (i)}
+						<tr>
+							<th scope="row">{i + 1}</th>
+							<td>{result}</td>
+							<td>{runs.experiment.b[i]}</td>
+						</tr>
+					{/each}
+				</tbody>
+			</table>
+		</div>
+
+		<div class="pair">
+			<figure>
+				<IntervalChart
+					title="Mean across seeds with its 95% interval"
+					rows={[
+						{ label: 'A', ...runs.reading.a },
+						{ label: 'B', ...runs.reading.b }
+					]}
+				/>
+				<figcaption>
+					A and B are the two configurations. The line is the 95% interval across the 5 seeds and
+					the dot is the mean.
+				</figcaption>
+			</figure>
+
+			<div class="scroll">
+				<table>
+					<caption>Estimates</caption>
+					<thead>
+						<tr>
+							<th scope="col">Estimate</th>
+							<th scope="col">Method</th>
+							<th scope="col">Value</th>
+							<th scope="col">95% lower</th>
+							<th scope="col">95% upper</th>
+						</tr>
+					</thead>
+					<tbody>
+						{#each [runs.reading.a, runs.reading.b] as interval, i (i)}
+							<tr>
+								<th scope="row">Configuration {i === 0 ? 'A' : 'B'}</th>
+								<td>Student t, 4 degrees of freedom</td>
+								<td>{fmt(interval.estimate)}</td>
+								<td>{fmt(interval.lower)}</td>
+								<td>{fmt(interval.upper)}</td>
+							</tr>
+						{/each}
+					</tbody>
+				</table>
+			</div>
+		</div>
 	{/if}
 {/if}
 
