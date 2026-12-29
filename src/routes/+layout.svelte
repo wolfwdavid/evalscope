@@ -21,6 +21,7 @@
 
 <nav aria-label="Pages">
 	<a href={resolve('/')}>All experiments</a>
+	<a href={resolve('/calibration')}>Calibration</a>
 </nav>
 
 <main id="main" tabindex="-1" bind:this={main}>

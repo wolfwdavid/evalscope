@@ -81,7 +81,8 @@ describe('theme colours', () => {
 			'ui/IntervalChart.svelte',
 			'routes/+layout.svelte',
 			'routes/+page.svelte',
-			'routes/experiments/[id]/+page.svelte'
+			'routes/experiments/[id]/+page.svelte',
+			'routes/calibration/+page.svelte'
 		]) {
 			expect(files.some((file) => file.endsWith(name)), name).toBe(true);
 		}
