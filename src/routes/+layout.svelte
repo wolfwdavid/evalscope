@@ -1,0 +1,23 @@
+<script lang="ts">
+	import favicon from '#lib/assets/favicon.svg';
+	import '#lib/ui/theme.css';
+	import type { LayoutProps } from './$types';
+
+	let { children }: LayoutProps = $props();
+	let main: HTMLElement | undefined = $state();
+
+	// Marks the page once it is live, so a test does not act on it before hydration.
+	$effect(() => {
+		main?.setAttribute('data-ready', '');
+	});
+</script>
+
+<svelte:head>
+	<link rel="icon" href={favicon} />
+</svelte:head>
+
+<a href="#main">Skip to main content</a>
+
+<main id="main" tabindex="-1" bind:this={main}>
+	{@render children()}
+</main>
