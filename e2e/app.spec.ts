@@ -264,21 +264,27 @@ test('everything is reachable from the keyboard with a visible focus indicator',
 	page
 }) => {
 	await ready(page);
-	await expect(page.locator('a[href]')).toHaveCount(39);
-	// Which link has the focus (its place among all links) and how its outline is drawn.
+	// The stops: the skip link, the navigation links, the two filters and the 36 experiments.
+	const STOPS = 41;
+	await expect(page.locator('a[href], select')).toHaveCount(STOPS);
+	await expect(page.locator('select')).toHaveCount(2);
+	await expect(page.getByRole('table', { name: 'Experiments' }).locator('tbody a[href]')).toHaveCount(
+		36
+	);
+	// Which stop has the focus (its place among all stops) and how its outline is drawn.
 	const focused = () =>
 		page.evaluate(() => {
 			const active = document.activeElement;
 			const style = active ? getComputedStyle(active) : null;
 			return {
-				index: [...document.querySelectorAll('a[href]')].indexOf(active as Element),
+				index: [...document.querySelectorAll('a[href], select')].indexOf(active as Element),
 				text: (active?.textContent ?? '').trim(),
 				outlineStyle: style?.outlineStyle,
 				outlineWidth: style?.outlineWidth
 			};
 		});
 	const seen = new Set<number>();
-	for (let press = 0; press < 39; press += 1) {
+	for (let press = 0; press < STOPS; press += 1) {
 		await page.keyboard.press('Tab');
 		const link = await focused();
 		if (press === 0) expect(link.text).toBe('Skip to main content');
@@ -287,11 +293,12 @@ test('everything is reachable from the keyboard with a visible focus indicator',
 		expect(link.outlineWidth, link.text).not.toBe('0px');
 		seen.add(link.index);
 	}
-	expect(seen.size).toBe(39);
+	expect(seen.size).toBe(STOPS);
 
-	// Open the first experiment and come back, with Tab and Enter only.
+	// Open the first experiment and come back, with Tab and Enter only. The first experiment
+	// comes after the skip link, the navigation links and the two filters.
 	async function tabTo(text: string) {
-		for (let press = 0; press < 5; press += 1) {
+		for (let press = 0; press < 8; press += 1) {
 			await page.keyboard.press('Tab');
 			if ((await focused()).text === text) return;
 		}
@@ -614,4 +621,113 @@ test('an experiment with one metric has no multi-metric section', async ({ page 
 		await expect(page.getByRole('heading', { name: 'Several metrics' })).toHaveCount(0);
 		await expect(page.getByRole('table', { name: HOLM_TABLE })).toHaveCount(0);
 	}
+});
+
+const showing = (n: number) => `Showing ${n} of 36 experiments.`;
+const NO_MATCH = 'No experiments match these filters.';
+const VERDICT_OPTIONS = [
+	'Distinguishable: higher',
+	'Distinguishable: lower',
+	'Not distinguishable from noise',
+	'Not defined'
+];
+const kindFilter = (page: Page) => page.getByRole('combobox', { name: 'Kind', exact: true });
+const verdictFilter = (page: Page) => page.getByRole('combobox', { name: 'Verdict', exact: true });
+
+// The verdict option a list row belongs to. A sample-ratio warning after the verdict is not part of it.
+function verdictOption(cell: string): string {
+	const shown = cell.split('. Sample-ratio')[0];
+	if (shown.endsWith('is higher')) return VERDICT_OPTIONS[0];
+	if (shown.endsWith('is lower')) return VERDICT_OPTIONS[1];
+	if (shown === 'Not distinguishable from noise') return VERDICT_OPTIONS[2];
+	return VERDICT_OPTIONS[3];
+}
+
+test('filter by kind', async ({ page }) => {
+	await ready(page);
+	const all = await rows(page, 'Experiments');
+	await expect(kindFilter(page).locator('option')).toHaveText(['All kinds', 'A/B test', 'Model runs']);
+	await expect(page.getByTestId('count')).toHaveText(showing(36));
+	// Nothing is announced when the page loads.
+	await expect(page.getByRole('status')).toHaveText('');
+	for (const [option, n] of [
+		['A/B test', 24],
+		['Model runs', 12]
+	] as const) {
+		await kindFilter(page).selectOption(option);
+		await expect(page.getByTestId('count')).toHaveText(showing(n));
+		await expect(page.getByRole('status')).toHaveText(showing(n));
+		const shown = await rows(page, 'Experiments');
+		expect(shown).toHaveLength(n);
+		expect(shown).toEqual(all.filter((row) => row[1] === option));
+	}
+	await kindFilter(page).selectOption('All kinds');
+	await expect(page.getByTestId('count')).toHaveText(showing(36));
+	await expect(page.getByRole('status')).toHaveText(showing(36));
+	expect(await rows(page, 'Experiments')).toEqual(all);
+});
+
+test('filter by verdict', async ({ page }) => {
+	await ready(page);
+	const all = await rows(page, 'Experiments');
+	await expect(verdictFilter(page).locator('option')).toHaveText(['All verdicts', ...VERDICT_OPTIONS]);
+	let total = 0;
+	for (const option of VERDICT_OPTIONS) {
+		const expected = all.filter((row) => verdictOption(row[2]) === option);
+		await verdictFilter(page).selectOption(option);
+		await expect(page.getByTestId('count')).toHaveText(showing(expected.length));
+		await expect(page.getByRole('status')).toHaveText(showing(expected.length));
+		expect(await rows(page, 'Experiments'), option).toEqual(expected);
+		total += expected.length;
+	}
+	// Every experiment belongs to exactly one option.
+	expect(total).toBe(36);
+});
+
+test('both filters together, and nothing matching', async ({ page }) => {
+	await ready(page);
+	const all = await rows(page, 'Experiments');
+	await kindFilter(page).selectOption('Model runs');
+	for (const option of VERDICT_OPTIONS) {
+		const expected = all.filter(
+			(row) => row[1] === 'Model runs' && verdictOption(row[2]) === option
+		);
+		await verdictFilter(page).selectOption(option);
+		await expect(page.getByTestId('count')).toHaveText(showing(expected.length));
+		await expect(page.getByRole('status')).toHaveText(showing(expected.length));
+		expect(await rows(page, 'Experiments'), option).toEqual(expected);
+		await expect(page.getByRole('table', { name: 'Experiments' })).toBeVisible();
+		await expect(page.getByText(NO_MATCH)).toHaveCount(expected.length === 0 ? 1 : 0);
+	}
+	// No bundled experiment is without a verdict, so this pair always matches nothing.
+	await verdictFilter(page).selectOption('Not defined');
+	await expect(page.getByText(NO_MATCH)).toBeVisible();
+	await expect(page.getByRole('table', { name: 'Experiments' }).locator('tbody tr')).toHaveCount(0);
+	await expect(page.getByTestId('count')).toHaveText(showing(0));
+});
+
+const LIVE = '[role="status"], [role="alert"], [aria-live], output';
+
+// The app has one status region. The framework adds its own route announcer outside main, which
+// is empty until a navigation; nothing else may be a live region.
+async function oneStatusRegion(page: Page, label: string) {
+	await expect(page.getByRole('status'), label).toHaveCount(1);
+	await expect(page.locator(`main :is(${LIVE})`), label).toHaveCount(0);
+	const live = await page
+		.locator(LIVE)
+		.evaluateAll((all) => all.map((element) => element.getAttribute('role') ?? element.id));
+	expect(live.sort(), label).toEqual(['status', 'svelte-announcer']);
+}
+
+test('one status region', async ({ page }) => {
+	for (const start of ['./', './experiments/ab-05', './experiments/mr-01', './calibration']) {
+		await ready(page, start);
+		await oneStatusRegion(page, start);
+		await expect(page.getByRole('status'), start).toHaveText('');
+		await expect(page.locator('#svelte-announcer'), start).toHaveText('');
+	}
+	await ready(page);
+	await kindFilter(page).selectOption('Model runs');
+	await expect(page.getByRole('status')).toHaveText(showing(12));
+	await oneStatusRegion(page, 'after a filter change');
 });
