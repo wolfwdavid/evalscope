@@ -25,6 +25,13 @@ const CORE_IMPORTS = {
 	message: 'Core is framework-free.'
 };
 
+const TRUTH_IMPORTS = {
+	group: ['**/truth.ts'],
+	message: 'Only the generator reads the true effects.'
+};
+
+const GENERATOR_FILES = ['src/lib/core/generator.ts', 'src/lib/core/generator.test.ts'];
+
 export default tseslint.config(
 	{
 		ignores: [
@@ -96,10 +103,24 @@ export default tseslint.config(
 		}
 	},
 	{
-		// Core is plain TypeScript: no framework and no UI code.
+		// Core is plain TypeScript: no framework and no UI code. The analysis never sees a true effect.
 		files: ['src/lib/core/**/*.ts'],
+		ignores: GENERATOR_FILES,
+		rules: {
+			'no-restricted-imports': ['error', { patterns: [CORE_IMPORTS, TRUTH_IMPORTS] }]
+		}
+	},
+	{
+		files: GENERATOR_FILES,
 		rules: {
 			'no-restricted-imports': ['error', { patterns: [CORE_IMPORTS] }]
+		}
+	},
+	{
+		// Pages, UI and browser tests never see a true effect either.
+		files: ['src/routes/**', 'src/lib/ui/**', 'e2e/**'],
+		rules: {
+			'no-restricted-imports': ['error', { patterns: [TRUTH_IMPORTS] }]
 		}
 	}
 );
