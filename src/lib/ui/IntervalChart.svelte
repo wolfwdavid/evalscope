@@ -29,7 +29,6 @@
 <!-- Every mark has its number in the text line above it, so nothing is told by shape or colour alone. -->
 <svg role="img" aria-label={title} viewBox="0 0 320 {bottom + 8 + (zero ? 14 : 0)}">
 	{#if zero}
-		<line class="zero" x1={x(0)} y1="8" x2={x(0)} y2={bottom} />
 		<text x={x(0)} y={bottom + 12} text-anchor="middle">0</text>
 	{/if}
 	{#each rows as row, i (row.label)}
@@ -41,6 +40,10 @@
 				(interval not defined)
 			{/if}
 		</text>
+		{#if zero}
+			<!-- Zero is marked beside each row's interval, below its text line, so it crosses no label. -->
+			<line class="zero" x1={x(0)} y1={top(i) + 18} x2={x(0)} y2={top(i) + 34} />
+		{/if}
 		{#if row.estimate !== null && row.lower !== null && row.upper !== null}
 			<line x1={x(row.lower)} y1={top(i) + 26} x2={x(row.upper)} y2={top(i) + 26} />
 			<line x1={x(row.lower)} y1={top(i) + 21} x2={x(row.lower)} y2={top(i) + 31} />

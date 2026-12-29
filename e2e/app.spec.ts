@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
+import { contrast, hexToRgb, type Rgb } from '../src/lib/ui/contrast.ts';
 import {
 	commas,
 	coverageCell,
@@ -903,5 +904,535 @@ test('the paste page is linked from every page', async ({ page }) => {
 		await links.nth(2).click();
 		await expect(page.getByRole('heading', { level: 1 })).toHaveText('Your own numbers');
 		expect(path(page)).toBe('/evalscope/paste');
+	}
+});
+
+// Accessibility, checked on the rendered pages. Each state shows everything its page has.
+const STATES: { name: string; open: (page: Page) => Promise<void> }[] = [
+	{
+		name: 'the list with a verdict filter',
+		open: async (page) => {
+			await ready(page);
+			await verdictFilter(page).selectOption(VERDICT_OPTIONS[0]);
+			await expect(page.getByRole('status')).toHaveText(/^Showing \d+ of 36 experiments\.$/);
+		}
+	},
+	{ name: 'an A/B experiment with several metrics', open: (page) => ready(page, './experiments/ab-05') },
+	{ name: 'a model-run experiment', open: (page) => ready(page, './experiments/mr-01') },
+	{ name: 'the calibration page', open: (page) => ready(page, './calibration') },
+	{
+		name: 'the paste page with a reading',
+		open: async (page) => {
+			await ready(page, './paste');
+			await analyse(page, FIVE_ROWS);
+			await expect(page.getByRole('table', { name: PASTE_ESTIMATES })).toBeVisible();
+			await expect(page.getByRole('status')).toContainText('Analysed 5 control');
+		}
+	},
+	{
+		name: 'the paste page with a refused paste',
+		open: async (page) => {
+			await ready(page, './paste');
+			await analyse(page, '1 2 3');
+			await expect(page.getByTestId('paste-error')).toBeVisible();
+			await expect(page.getByRole('status')).toContainText('Row 1');
+		}
+	}
+];
+const SCHEMES = ['light', 'dark'] as const;
+
+// The seven colour tokens of each scheme, read from the stylesheet, as the browser reports colours.
+function tokens(): Record<(typeof SCHEMES)[number], Record<string, string>> {
+	const [light, dark] = readFileSync('src/lib/ui/theme.css', 'utf8').split(
+		'@media (prefers-color-scheme: dark)'
+	);
+	const read = (block: string) =>
+		Object.fromEntries(
+			[...block.matchAll(/(--[a-z]+): (#[0-9a-f]{6});/g)].map((match) => [
+				match[1],
+				`rgb(${hexToRgb(match[2]).join(', ')})`
+			])
+		);
+	const found = { light: read(light), dark: read(dark) };
+	expect(Object.keys(found.light)).toHaveLength(7);
+	expect(Object.keys(found.dark)).toEqual(Object.keys(found.light));
+	return found;
+}
+
+// A colour the page reports that is not a plain opaque rgb() counts as no contrast at all.
+function ratio(foreground: string, background: string): number {
+	const read = (colour: string): Rgb | null => {
+		const parts = /^rgb\((\d+), (\d+), (\d+)\)$/.exec(colour);
+		return parts ? [Number(parts[1]), Number(parts[2]), Number(parts[3])] : null;
+	};
+	const [a, b] = [read(foreground), read(background)];
+	return a && b ? contrast(a, b) : 0;
+}
+
+// The computed colours of everything visible that holds text or is a control, of cell and
+// control borders, of the charts' text, lines and dots, and of the focused element's outline.
+function colours(page: Page) {
+	return page.evaluate(() => {
+		// The nearest ancestor-or-self that paints a background.
+		const behind = (start: Element | null): string => {
+			for (let node = start; node; node = node.parentElement) {
+				const colour = getComputedStyle(node).backgroundColor;
+				if (colour !== 'rgba(0, 0, 0, 0)') return colour;
+			}
+			return 'none';
+		};
+		const what = (element: Element) =>
+			`${element.tagName} ${(element.textContent ?? '').trim().slice(0, 40)}`;
+		const visible = (selector: string) =>
+			[...document.body.querySelectorAll(selector)].filter((element) => element.checkVisibility());
+		const focused = document.activeElement!;
+		const outline = getComputedStyle(focused);
+		return {
+			body: getComputedStyle(document.body).backgroundColor,
+			text: [
+				...visible(
+					'h1, h2, h3, p, li, label, a, button, select, option, textarea, th, td, caption, figcaption'
+				).map((element) => ({
+					what: what(element),
+					color: getComputedStyle(element).color,
+					background: behind(element)
+				})),
+				...visible('svg text').map((element) => ({
+					what: what(element),
+					color: getComputedStyle(element).fill,
+					background: behind(element.closest('svg'))
+				}))
+			],
+			// Cell and control borders, chart lines and chart dots: 3 to 1 against what is around them.
+			marks: [
+				...visible('button, select, textarea, th, td').map((element) => ({
+					what: what(element),
+					solid: getComputedStyle(element).borderTopStyle === 'solid',
+					color: getComputedStyle(element).borderTopColor,
+					around: behind(element.parentElement)
+				})),
+				...visible('svg line').map((element) => ({
+					what: `line ${element.getAttribute('class') ?? ''}`,
+					solid: true,
+					color: getComputedStyle(element).stroke,
+					around: behind(element.closest('svg'))
+				})),
+				...visible('svg circle').map((element) => ({
+					what: 'circle',
+					solid: true,
+					color: getComputedStyle(element).fill,
+					around: behind(element.closest('svg'))
+				}))
+			],
+			outline: {
+				what: what(focused),
+				style: outline.outlineStyle,
+				color: outline.outlineColor,
+				own: behind(focused),
+				around: behind(focused.parentElement)
+			}
+		};
+	});
+}
+
+// Puts keyboard focus on the last control of the page, so its focus outline is drawn.
+async function focusByKeyboard(page: Page) {
+	const control = page.locator('nav a, main select, main textarea, main button').last();
+	await control.focus();
+	await page.keyboard.press('Shift+Tab');
+	await page.keyboard.press('Tab');
+	await expect(control).toBeFocused();
+}
+
+test('meets contrast in light and dark themes', async ({ page }) => {
+	const theme = tokens();
+	const lowest = { light: { text: 21, marks: 21 }, dark: { text: 21, marks: 21 } };
+	for (const state of STATES) {
+		await state.open(page);
+		await focusByKeyboard(page);
+		for (const scheme of SCHEMES) {
+			await page.emulateMedia({ colorScheme: scheme });
+			const label = `${state.name}, ${scheme}`;
+			const allowed = Object.values(theme[scheme]);
+			const seen = await colours(page);
+			expect(seen.body, label).toBe(theme[scheme]['--bg']);
+			expect(seen.text.length, label).toBeGreaterThan(10);
+			const text = seen.text.map((entry) => ({ ...entry, ratio: ratio(entry.color, entry.background) }));
+			expect(text.filter((entry) => entry.ratio < 4.5), label).toEqual([]);
+			const marks = seen.marks.map((entry) => ({ ...entry, ratio: ratio(entry.color, entry.around) }));
+			// At the least the border of one control.
+			expect(marks.length, label).toBeGreaterThan(1);
+			expect(marks.filter((entry) => !entry.solid || entry.ratio < 3), label).toEqual([]);
+			expect(seen.outline.style, label).toBe('solid');
+			const ring = [
+				ratio(seen.outline.color, seen.outline.own),
+				ratio(seen.outline.color, seen.outline.around)
+			];
+			expect(Math.min(...ring), label).toBeGreaterThanOrEqual(3);
+			// Every colour on the page is one of the theme's tokens for the scheme in use.
+			const used = new Set([
+				...seen.text.flatMap((entry) => [entry.color, entry.background]),
+				...seen.marks.flatMap((entry) => [entry.color, entry.around]),
+				seen.outline.color,
+				seen.outline.own,
+				seen.outline.around
+			]);
+			expect([...used].filter((colour) => !allowed.includes(colour)), label).toEqual([]);
+			lowest[scheme].text = Math.min(lowest[scheme].text, ...text.map((entry) => entry.ratio));
+			lowest[scheme].marks = Math.min(
+				lowest[scheme].marks,
+				...ring,
+				...marks.map((entry) => entry.ratio)
+			);
+		}
+		await page.emulateMedia({ colorScheme: null });
+	}
+	// Shown in the test report: the lowest contrast found on the rendered pages.
+	const report = SCHEMES.map(
+		(scheme) =>
+			`${scheme}: text ${lowest[scheme].text.toFixed(2)}, borders, chart marks and focus outline ${lowest[scheme].marks.toFixed(2)}`
+	).join('; ');
+	test.info().annotations.push({ type: 'lowest contrast', description: report });
+	console.log(`lowest contrast: ${report}`);
+});
+
+test('nothing is told by colour alone', async ({ page }) => {
+	for (const state of STATES) {
+		await state.open(page);
+		// The words are the same in both themes.
+		const words: string[] = [];
+		for (const scheme of SCHEMES) {
+			await page.emulateMedia({ colorScheme: scheme });
+			words.push(await page.locator('body').innerText());
+		}
+		await page.emulateMedia({ colorScheme: null });
+		expect(words[0], state.name).toBe(words[1]);
+		expect(words[0].trim().length, state.name).toBeGreaterThan(100);
+		// Every chart mark has its row of text: a label, an estimate and the bounds.
+		const charts = await page.locator('svg[role="img"]').evaluateAll((all) =>
+			all.map((svg) => ({
+				dots: svg.querySelectorAll('circle').length,
+				labels: [...svg.querySelectorAll('text')]
+					.map((label) => (label.textContent ?? '').replace(/\s+/g, ' ').trim())
+					.filter((label) => label.includes(':'))
+			}))
+		);
+		for (const drawn of charts) {
+			expect(drawn.dots, state.name).toBeGreaterThan(0);
+			expect(drawn.labels.length, state.name).toBeGreaterThanOrEqual(drawn.dots);
+			for (const label of drawn.labels) expect(label, state.name).toMatch(/: -?\d+\.\d{2} \(/);
+		}
+	}
+
+	// One look for every cell of a column, whatever it says: colour, background and border.
+	const looks = (page: Page, caption: string, columns: number[]) =>
+		page
+			.getByRole('table', { name: caption })
+			.locator('tbody tr')
+			.evaluateAll(
+				(trs, wanted) =>
+					trs.flatMap((tr) =>
+						wanted.map((column) => {
+							const cell = tr.children[column];
+							const style = getComputedStyle(cell);
+							return {
+								text: (cell.textContent ?? '').replace(/\s+/g, ' ').trim(),
+								look: [style.color, style.backgroundColor, style.borderTopColor, style.fontWeight].join()
+							};
+						})
+					),
+				columns
+			);
+
+	await ready(page);
+	const verdicts = await looks(page, 'Experiments', [2]);
+	expect(verdicts).toHaveLength(36);
+	expect(new Set(verdicts.map((cell) => cell.text.split('.')[0])).size).toBeGreaterThan(1);
+	expect(new Set(verdicts.map((cell) => cell.look)).size).toBe(1);
+	for (const cell of verdicts) expect(cell.text).toMatch(/^(Distinguishable from noise: |Not d)/);
+
+	await ready(page, './calibration');
+	const notes = [
+		...(await looks(page, 'A/B interval methods', [1, 2, 3, 4])),
+		...(await looks(page, 'Across-seed paired interval', [1, 2, 3]))
+	];
+	expect(notes).toHaveLength(15);
+	expect(new Set(notes.map((cell) => cell.look)).size).toBe(1);
+	// The shortfall is said in words.
+	expect(notes.filter((cell) => cell.text.includes('Falls short'))).toHaveLength(1);
+	expect(notes.filter((cell) => /within the range/i.test(cell.text)).length).toBeGreaterThan(1);
+
+	await ready(page, './experiments/ab-08');
+	const holmCells = await looks(page, HOLM_TABLE, [4, 5]);
+	expect(new Set(holmCells.map((cell) => cell.text)).size).toBeGreaterThan(1);
+	expect(new Set(holmCells.map((cell) => cell.look)).size).toBe(1);
+
+	await STATES[5].open(page);
+	await expect(page.getByTestId('paste-error')).toHaveText(/^Row 1: /);
+});
+
+test('has landmarks, one heading and a name for every control', async ({ page }) => {
+	const titles = new Set<string>();
+	for (const state of STATES) {
+		await state.open(page);
+		await expect(page.locator('html'), state.name).toHaveAttribute('lang', 'en');
+		titles.add(await page.title());
+		await expect(page.locator('main'), state.name).toHaveCount(1);
+		await expect(page.locator('nav'), state.name).toHaveCount(1);
+		await expect(page.getByRole('navigation', { name: 'Pages' }), state.name).toHaveCount(1);
+		await expect(page.locator('h1'), state.name).toHaveCount(1);
+		await expect(page.getByRole('status'), state.name).toHaveCount(1);
+		const found = await page.evaluate(() => ({
+			levels: [...document.querySelectorAll('h1, h2, h3, h4, h5, h6')].map((heading) =>
+				Number(heading.tagName.slice(1))
+			),
+			controls: document.querySelectorAll('a, button, select, textarea').length,
+			unnamed: [...document.querySelectorAll('a, button, select, textarea')]
+				.filter((element) => {
+					const labels =
+						'labels' in element
+							? [...((element as HTMLSelectElement).labels ?? [])]
+									.map((label) => label.textContent)
+									.join(' ')
+							: '';
+					const name = element.getAttribute('aria-label') ?? (labels.trim() || element.textContent);
+					return (name ?? '').trim() === '';
+				})
+				.map((element) => element.outerHTML.slice(0, 80)),
+			// A form control is named by a visible label, not only by a hidden attribute.
+			unlabelled: [...document.querySelectorAll('select, textarea')]
+				.filter((element) => ((element as HTMLSelectElement).labels ?? []).length !== 1)
+				.map((element) => element.outerHTML.slice(0, 80)),
+			charts: [...document.querySelectorAll('svg')].map(
+				(svg) => `${svg.getAttribute('role')}: ${(svg.getAttribute('aria-label') ?? '').trim()}`
+			)
+		}));
+		expect(found.controls, state.name).toBeGreaterThanOrEqual(4);
+		expect(found.unnamed, state.name).toEqual([]);
+		expect(found.unlabelled, state.name).toEqual([]);
+		for (const drawn of found.charts) expect(drawn, state.name).toMatch(/^img: \S/);
+		expect(new Set(found.charts).size, state.name).toBe(found.charts.length);
+		expect(found.levels[0], state.name).toBe(1);
+		found.levels.forEach((level, index) => {
+			if (index > 0) expect(level, state.name).toBeLessThanOrEqual(found.levels[index - 1] + 1);
+		});
+
+		// The skip link is the first stop of a freshly loaded page and moves focus to main.
+		await page.reload();
+		await page.locator('main[data-ready]').waitFor();
+		await page.keyboard.press('Tab');
+		await expect(page.getByRole('link', { name: 'Skip to main content' }), state.name).toBeFocused();
+		await page.keyboard.press('Enter');
+		await expect(page.locator('main'), state.name).toBeFocused();
+	}
+	// The list, two experiments, calibration and the paste page (two states).
+	expect(titles.size).toBe(5);
+	for (const title of titles) expect(title).toMatch(/\S - evalscope$/);
+});
+
+test('every table has real headers', async ({ page }) => {
+	const counts: number[] = [];
+	for (const state of STATES) {
+		await state.open(page);
+		const tables = await page.locator('table').evaluateAll((all) =>
+			all.map((table) => ({
+				name: table.querySelector('caption')?.textContent?.trim() ?? '',
+				captions: table.querySelectorAll('caption').length,
+				columns: table.querySelectorAll('thead th').length,
+				scoped: table.querySelectorAll('thead th[scope="col"]').length,
+				plainHead: table.querySelectorAll('thead td').length,
+				bodyRows: table.querySelectorAll('tbody tr').length,
+				headless: [...table.querySelectorAll('tbody tr')].filter(
+					(row) => !row.firstElementChild?.matches('th[scope="row"]')
+				).length,
+				ragged: [...table.querySelectorAll('tbody tr')].filter(
+					(row) => row.children.length !== table.querySelectorAll('thead th').length
+				).length,
+				strayHeaders: table.querySelectorAll('tbody th:not(:first-child)').length,
+				roles: table.parentElement!.querySelectorAll('table[role], tr[role], th[role], td[role]')
+					.length,
+				wrapped: table.parentElement!.matches('div.scroll')
+			}))
+		);
+		counts.push(tables.length);
+		for (const table of tables) {
+			expect(table.name, state.name).not.toBe('');
+			expect(table, `${state.name}: ${table.name}`).toMatchObject({
+				captions: 1,
+				plainHead: 0,
+				headless: 0,
+				ragged: 0,
+				strayHeaders: 0,
+				roles: 0,
+				wrapped: true
+			});
+			expect(table.columns, table.name).toBeGreaterThanOrEqual(3);
+			expect(table.scoped, table.name).toBe(table.columns);
+			expect(table.bodyRows, table.name).toBeGreaterThanOrEqual(1);
+		}
+		expect(new Set(tables.map((table) => table.name)).size, state.name).toBe(tables.length);
+	}
+	// The list; arms, estimates and metrics; seeds and estimates; two calibration tables; the
+	// pasted columns and their estimates; none after a refused paste.
+	expect(counts).toEqual([1, 3, 2, 2, 2, 0]);
+});
+
+// Starts on the first control of the page (the landmarks test shows Tab reaches it first on a
+// fresh load), presses Tab to the last one, and says what took focus at each stop.
+async function tabStops(page: Page) {
+	const total = await page.evaluate(
+		() =>
+			[...document.querySelectorAll('a[href], button, select, textarea, [tabindex="0"]')].filter(
+				(element) => element.checkVisibility()
+			).length
+	);
+	const stops: { name: string; tag: string; position: number; top: number; left: number; outline: string }[] =
+		[];
+	for (let press = 0; press < total; press += 1) {
+		// An analysed or refused paste leaves the focus further down the page.
+		if (press === 0) await page.locator('a[href], button, select, textarea').first().focus();
+		else await page.keyboard.press('Tab');
+		stops.push(
+			await page.evaluate(() => {
+				const element = document.activeElement!;
+				// A label's own words, without the options of a select it wraps.
+				const labels =
+					'labels' in element
+						? [...((element as HTMLSelectElement).labels ?? [])]
+								.flatMap((label) => [...label.childNodes])
+								.filter((node) => node.nodeType === Node.TEXT_NODE)
+								.map((node) => node.textContent)
+								.join(' ')
+						: '';
+				const box = element.getBoundingClientRect();
+				return {
+					name: (labels.trim() || element.textContent || '').replace(/\s+/g, ' ').trim(),
+					tag: element.tagName.toLowerCase(),
+					position: [...document.querySelectorAll('*')].indexOf(element),
+					top: Math.round(box.top + window.scrollY),
+					left: Math.round(box.left + window.scrollX),
+					outline: getComputedStyle(element).outlineStyle
+				};
+			})
+		);
+	}
+	return stops;
+}
+
+test('focus order follows the page', async ({ page }) => {
+	for (const state of STATES) {
+		await state.open(page);
+		const stops = await tabStops(page);
+		expect(stops.slice(0, 4).map((stop) => stop.name), state.name).toEqual([
+			'Skip to main content',
+			'All experiments',
+			'Calibration',
+			'Your own numbers'
+		]);
+		for (const [index, stop] of stops.entries()) {
+			const label = `${state.name}: stop ${index + 1}, ${stop.name}`;
+			expect(stop.tag, label).not.toBe('body');
+			// The first stop was focused by script, which draws no outline.
+			if (index === 0) continue;
+			expect(stop.outline, label).not.toBe('none');
+			const before = stops[index - 1];
+			// In document order, and on screen never above the stop before it; on one line, to its right.
+			expect(stop.position, label).toBeGreaterThan(before.position);
+			expect(stop.top, label).toBeGreaterThanOrEqual(before.top - 8);
+			if (Math.abs(stop.top - before.top) <= 8) expect(stop.left, label).toBeGreaterThan(before.left);
+		}
+		expect(new Set(stops.map((stop) => stop.position)).size, state.name).toBe(stops.length);
+		const main = stops.slice(4).map((stop) => (stop.tag === 'a' ? 'a' : stop.name));
+		if (state.name.startsWith('the list')) {
+			expect(main.slice(0, 2)).toEqual(['Kind', 'Verdict']);
+			expect(main.length).toBeGreaterThan(2);
+		} else if (state.name.startsWith('the paste page')) {
+			expect(main).toEqual([PASTE_LABEL, 'Analyse']);
+		} else expect(main).toEqual([]);
+	}
+});
+
+test('reflows at 320 pixels and keeps targets at least 24 pixels tall', async ({ page }) => {
+	await page.setViewportSize({ width: 320, height: 800 });
+	let scrolling = 0;
+	for (const state of STATES) {
+		await state.open(page);
+		const found = await page.evaluate(() => ({
+			width: document.documentElement.scrollWidth,
+			targets: document.querySelectorAll('nav a, select, textarea, button').length,
+			short: [...document.querySelectorAll('nav a, select, textarea, button')]
+				.filter((element) => element.checkVisibility())
+				.map((element) => ({ element, box: element.getBoundingClientRect() }))
+				.filter(({ box }) => box.height < 24)
+				.map(({ element, box }) => `${element.outerHTML.slice(0, 60)} ${box.width}x${box.height}`),
+			// Anything wider than its own box must be a table's scrolling wrapper.
+			boxes: [...document.querySelectorAll('main *')]
+				.filter((element) => element.scrollWidth > element.clientWidth + 1 && element.clientWidth > 0)
+				.filter((element) => getComputedStyle(element).display !== 'inline')
+				.map((element) => ({
+					what: element.outerHTML.slice(0, 60),
+					overflow: getComputedStyle(element).overflowX,
+					table: element.matches('div.scroll') && element.firstElementChild?.tagName === 'TABLE'
+				})),
+			// Nothing outside a scrolling wrapper reaches past the right edge of the screen.
+			outside: [...document.querySelectorAll('body *')]
+				.filter((element) => element.checkVisibility() && !element.closest('div.scroll table'))
+				.filter((element) => element.getBoundingClientRect().right > 320.5)
+				.map((element) => element.outerHTML.slice(0, 60))
+		}));
+		expect(found.width, state.name).toBeLessThanOrEqual(320);
+		expect(found.targets, state.name).toBeGreaterThanOrEqual(3);
+		expect(found.short, state.name).toEqual([]);
+		expect(found.boxes.filter((box) => box.overflow !== 'auto' || !box.table), state.name).toEqual([]);
+		expect(found.outside, state.name).toEqual([]);
+		scrolling += found.boxes.length;
+	}
+	// The six-column tables are wider than the screen, so at least one of them scrolls in its box.
+	expect(scrolling).toBeGreaterThanOrEqual(1);
+});
+
+test('the zero line does not cross a row label', async ({ page }) => {
+	for (const size of [null, { width: 320, height: 800 }]) {
+		if (size) await page.setViewportSize(size);
+		let checked = 0;
+		for (const id of ['ab-24', 'ab-01', 'mr-01']) {
+			await ready(page, `./experiments/${id}`);
+			const charts = await page.locator('svg[role="img"]').evaluateAll((all) =>
+				all.map((svg) => {
+					const box = (element: Element) => {
+						const { left, right, top, bottom } = element.getBoundingClientRect();
+						return { left, right, top, bottom };
+					};
+					return {
+						name: svg.getAttribute('aria-label') ?? '',
+						zero: [...svg.querySelectorAll('line.zero')].map(box),
+						labels: [...svg.querySelectorAll('text')]
+							.filter((label) => (label.textContent ?? '').includes(':'))
+							.map(box),
+						marks: svg.querySelectorAll('circle').length
+					};
+				})
+			);
+			for (const drawn of charts.filter((one) => one.zero.length > 0)) {
+				const label = `${id}, ${drawn.name}, ${size ? '320 pixels' : 'default width'}`;
+				// One zero segment beside each row's mark.
+				expect(drawn.labels.length, label).toBeGreaterThan(0);
+				expect(drawn.zero.length, label).toBe(drawn.labels.length);
+				for (const segment of drawn.zero) {
+					expect(segment.bottom - segment.top, label).toBeGreaterThan(1);
+					for (const text of drawn.labels) {
+						const apart =
+							segment.right < text.left ||
+							segment.left > text.right ||
+							segment.bottom < text.top ||
+							segment.top > text.bottom;
+						expect(apart, label).toBe(true);
+					}
+				}
+				checked += 1;
+			}
+		}
+		// The A/B chart on two pages and the paired chart on the model-run page.
+		expect(checked).toBe(3);
 	}
 });
