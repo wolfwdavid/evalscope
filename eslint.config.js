@@ -30,6 +30,13 @@ const TRUTH_IMPORTS = {
 	message: 'Only the generator reads the true effects.'
 };
 
+const CALIBRATION_IMPORTS = {
+	group: ['**/calibration.ts'],
+	message: 'Only the calibration tests run the simulation with its known effects.'
+};
+
+const CALIBRATION_TESTS = ['src/lib/core/calibration.test.ts', 'src/lib/core/results.test.ts'];
+
 const GENERATOR_FILES = ['src/lib/core/generator.ts', 'src/lib/core/generator.test.ts'];
 
 export default tseslint.config(
@@ -103,9 +110,20 @@ export default tseslint.config(
 		}
 	},
 	{
-		// Core is plain TypeScript: no framework and no UI code. The analysis never sees a true effect.
+		// Core is plain TypeScript: no framework and no UI code. The analysis never sees a true
+		// effect, bundled or simulated.
 		files: ['src/lib/core/**/*.ts'],
-		ignores: GENERATOR_FILES,
+		ignores: [...GENERATOR_FILES, ...CALIBRATION_TESTS],
+		rules: {
+			'no-restricted-imports': [
+				'error',
+				{ patterns: [CORE_IMPORTS, TRUTH_IMPORTS, CALIBRATION_IMPORTS] }
+			]
+		}
+	},
+	{
+		// The only two files that may run the calibration.
+		files: CALIBRATION_TESTS,
 		rules: {
 			'no-restricted-imports': ['error', { patterns: [CORE_IMPORTS, TRUTH_IMPORTS] }]
 		}
@@ -113,14 +131,14 @@ export default tseslint.config(
 	{
 		files: GENERATOR_FILES,
 		rules: {
-			'no-restricted-imports': ['error', { patterns: [CORE_IMPORTS] }]
+			'no-restricted-imports': ['error', { patterns: [CORE_IMPORTS, CALIBRATION_IMPORTS] }]
 		}
 	},
 	{
 		// Pages, UI and browser tests never see a true effect either.
 		files: ['src/routes/**', 'src/lib/ui/**', 'e2e/**'],
 		rules: {
-			'no-restricted-imports': ['error', { patterns: [TRUTH_IMPORTS] }]
+			'no-restricted-imports': ['error', { patterns: [TRUTH_IMPORTS, CALIBRATION_IMPORTS] }]
 		}
 	}
 );

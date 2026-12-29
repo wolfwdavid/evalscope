@@ -1,4 +1,13 @@
+import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
+import {
+	commas,
+	coverageCell,
+	falsePositiveCell,
+	powerCell,
+	type MethodResult,
+	type Results
+} from '../src/lib/core/grading.ts';
 
 let failedResponses: string[];
 let consoleErrors: string[];
@@ -255,7 +264,7 @@ test('everything is reachable from the keyboard with a visible focus indicator',
 	page
 }) => {
 	await ready(page);
-	await expect(page.locator('a[href]')).toHaveCount(38);
+	await expect(page.locator('a[href]')).toHaveCount(39);
 	// Which link has the focus (its place among all links) and how its outline is drawn.
 	const focused = () =>
 		page.evaluate(() => {
@@ -269,7 +278,7 @@ test('everything is reachable from the keyboard with a visible focus indicator',
 			};
 		});
 	const seen = new Set<number>();
-	for (let press = 0; press < 38; press += 1) {
+	for (let press = 0; press < 39; press += 1) {
 		await page.keyboard.press('Tab');
 		const link = await focused();
 		if (press === 0) expect(link.text).toBe('Skip to main content');
@@ -278,7 +287,7 @@ test('everything is reachable from the keyboard with a visible focus indicator',
 		expect(link.outlineWidth, link.text).not.toBe('0px');
 		seen.add(link.index);
 	}
-	expect(seen.size).toBe(38);
+	expect(seen.size).toBe(39);
 
 	// Open the first experiment and come back, with Tab and Enter only.
 	async function tabTo(text: string) {
@@ -425,4 +434,119 @@ test('each seed alone and the count that disagree', async ({ page }) => {
 			`${count} of 5 seeds, read alone, disagree with the verdict from all seeds.`
 		);
 	}
+});
+
+// The committed measurement. Playwright runs from the project root.
+function committed(): Results {
+	return JSON.parse(readFileSync('src/lib/data/results.json', 'utf8')) as Results;
+}
+const text = async (page: Page, id: string) =>
+	((await page.getByTestId(id).textContent()) ?? '').replace(/\s+/g, ' ').trim();
+// "0, 5 and 10".
+const listed = (values: number[]) =>
+	`${values.slice(0, -1).join(', ')} and ${values[values.length - 1]}`;
+
+test('the calibration page is linked from every page', async ({ page }) => {
+	for (const start of ['./', './experiments/ab-01']) {
+		await ready(page, start);
+		const links = page.getByRole('navigation', { name: 'Pages' }).getByRole('link');
+		await expect(links).toHaveText(['All experiments', 'Calibration']);
+		await links.nth(1).click();
+		await expect(page.getByRole('heading', { level: 1 })).toHaveText('Calibration');
+		await page.locator('main[data-ready]').waitFor();
+		expect(path(page)).toBe('/evalscope/calibration');
+		await expect(page).toHaveTitle('Calibration - evalscope');
+		await expect(page.getByText('All data on this page is invented.')).toBeVisible();
+		await links.nth(0).click();
+		await expect(page.getByRole('heading', { level: 1 })).toHaveText('Experiments');
+		expect(path(page)).toBe('/evalscope/');
+	}
+});
+
+test('the design is stated', async ({ page }) => {
+	const { ab, paired } = committed().design;
+	await ready(page, './calibration');
+	expect(await text(page, 'design-ab')).toBe(
+		`${commas(ab.experiments)} simulated A/B experiments at each true effect of ${listed(ab.effects)} seconds, with ${commas(ab.perArm)} units in each arm, drawn from the same model as the bundled experiments on a separate seeded stream. The 36 bundled experiments are not used here.`
+	);
+	const fewer = `To keep the check fast it was run on the first ${commas(ab.bootstrapExperiments)} experiments of each set, so its denominators are smaller.`;
+	expect(await text(page, 'design-bootstrap')).toBe(
+		`The bootstrap uses ${commas(ab.bootstrapResamples)} resamples.` +
+			(ab.bootstrapExperiments < ab.experiments ? ` ${fewer}` : '')
+	);
+	expect(await text(page, 'design-paired')).toBe(
+		`${commas(paired.comparisons)} simulated comparisons of two configurations across ${paired.seeds} seeds at each true difference of ${listed(paired.differences)} basis points.`
+	);
+});
+
+// One body row as the page should print it: the method, coverage, false positives, then power.
+function expectedRow(method: MethodResult): string[] {
+	return [
+		method.name,
+		coverageCell(method),
+		...method.sets.map((set) => (set.effect === 0 ? falsePositiveCell(set) : powerCell(set)))
+	];
+}
+
+async function rowHeaders(page: Page, caption: string): Promise<number> {
+	return page.getByRole('table', { name: caption }).locator('tbody tr > th[scope="row"]:first-child').count();
+}
+
+test('A/B method numbers equal the committed results file', async ({ page }) => {
+	const { design, methods } = committed();
+	await ready(page, './calibration');
+	const caption = 'A/B interval methods';
+	await expect(page.getByRole('table', { name: caption }).getByRole('columnheader')).toHaveText([
+		'Method',
+		'Intervals containing the true effect',
+		'False positives at zero effect',
+		...design.ab.effects.filter((effect) => effect !== 0).map((effect) => `Power at +${effect} seconds`)
+	]);
+	const ab = methods.filter((method) => method.id !== 'paired');
+	expect(ab.map((method) => method.id)).toEqual(['normal', 'bootstrap', 'cuped']);
+	expect(await rows(page, caption)).toEqual(ab.map(expectedRow));
+	expect(await rowHeaders(page, caption)).toBe(3);
+});
+
+test('paired numbers equal the committed results file', async ({ page }) => {
+	const { design, methods } = committed();
+	await ready(page, './calibration');
+	const caption = 'Across-seed paired interval';
+	await expect(page.getByRole('table', { name: caption }).getByRole('columnheader')).toHaveText([
+		'Method',
+		'Intervals containing the true difference',
+		'False positives at zero difference',
+		...design.paired.differences
+			.filter((difference) => difference !== 0)
+			.map((difference) => `Power at +${difference} basis points`)
+	]);
+	const paired = methods.filter((method) => method.id === 'paired');
+	expect(paired).toHaveLength(1);
+	expect(await rows(page, caption)).toEqual(paired.map(expectedRow));
+	expect(await rowHeaders(page, caption)).toBe(1);
+});
+
+test('how to read the numbers and where they come from', async ({ page }) => {
+	await ready(page, './calibration');
+	const reading = await text(page, 'reading');
+	for (const part of ['ends included', 'excludes zero', 'two standard errors']) {
+		expect(reading).toContain(part);
+	}
+	expect(await text(page, 'source')).toBe(
+		'These numbers are read from a results file committed with the code. A test reruns the whole simulation and fails when the file differs. This page does not rerun it. Nothing was changed after the first run.'
+	);
+});
+
+test('the experiment pages still show no true effect after the calibration page was visited', async ({
+	page
+}) => {
+	await ready(page, './calibration');
+	await expect(page.getByRole('heading', { level: 1 })).toHaveText('Calibration');
+	await page.getByRole('navigation', { name: 'Pages' }).getByRole('link').nth(0).click();
+	await expect(page.getByRole('heading', { level: 1 })).toHaveText('Experiments');
+	expect(await page.locator('main').innerText()).not.toMatch(/true (effect|difference)|truth/i);
+	await page.getByRole('table', { name: 'Experiments' }).locator('tbody a[href]').first().click();
+	await expect(page).toHaveURL(/\/experiments\/ab-01$/);
+	await expect(page.getByRole('heading', { level: 1 })).not.toHaveText('Experiments');
+	expect(await page.locator('main').innerText()).not.toMatch(/true (effect|difference)|truth/i);
 });
