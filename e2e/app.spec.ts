@@ -310,7 +310,7 @@ test('everything is reachable from the keyboard with a visible focus indicator',
 });
 
 test('no true effect is shown on a detail page', async ({ page }) => {
-	for (const id of ['ab-01', 'ab-24', 'mr-12']) {
+	for (const id of ['ab-01', 'ab-05', 'ab-24', 'mr-12']) {
 		await ready(page, `./experiments/${id}`);
 		await expect(page.getByRole('heading', { level: 1 })).not.toHaveText('');
 		expect(await page.locator('body').innerText()).not.toMatch(/true (effect|difference)|truth/i);
@@ -549,4 +549,69 @@ test('the experiment pages still show no true effect after the calibration page 
 	await expect(page).toHaveURL(/\/experiments\/ab-01$/);
 	await expect(page.getByRole('heading', { level: 1 })).not.toHaveText('Experiments');
 	expect(await page.locator('main').innerText()).not.toMatch(/true (effect|difference)|truth/i);
+});
+
+const MULTI_IDS = ['ab-05', 'ab-08', 'ab-12', 'ab-19', 'ab-21', 'ab-24'];
+const HOLM_TABLE = 'Metrics with and without the Holm correction';
+const METRICS = [
+	'Session length (seconds)',
+	'Time to first action (milliseconds)',
+	'Scroll depth (pixels)',
+	'Revenue per session (cents)'
+];
+
+test('a multi-metric experiment shows unadjusted and Holm-adjusted verdicts side by side', async ({
+	page
+}) => {
+	await ready(page, './experiments/ab-12');
+	await expect(page.getByRole('heading', { level: 2, name: 'Several metrics' })).toBeVisible();
+	await expect(page.getByRole('table', { name: HOLM_TABLE }).getByRole('columnheader')).toHaveText([
+		'Metric',
+		'Difference',
+		'95% lower',
+		'95% upper',
+		'Unadjusted verdict',
+		'Holm-adjusted verdict'
+	]);
+	const metrics = await rows(page, HOLM_TABLE);
+	expect(metrics.map((row) => row[0])).toEqual(METRICS);
+	expect(await rowHeaders(page, HOLM_TABLE)).toBe(4);
+	for (const [name, valueText, lowerText, upperText, unadjusted, adjusted] of metrics) {
+		expect([...AB_VERDICTS, NOT_DEFINED], name).toContain(unadjusted);
+		expect([...AB_VERDICTS, NOT_DEFINED], name).toContain(adjusted);
+		const value = decimal(valueText);
+		expect(decimal(lowerText)).toBeLessThanOrEqual(value);
+		expect(value).toBeLessThanOrEqual(decimal(upperText));
+		let expected = 'Not distinguishable from noise';
+		if (decimal(lowerText) > 0) expected = 'Distinguishable from noise: treatment is higher';
+		else if (decimal(upperText) < 0) expected = 'Distinguishable from noise: treatment is lower';
+		expect(unadjusted, name).toBe(expected);
+	}
+	// The first row is the page's own primary reading.
+	expect(metrics[0].slice(1, 4)).toEqual((await rows(page, 'Estimates'))[0].slice(2, 5));
+	const how = await text(page, 'holm-how');
+	for (const part of ['2.498', '2.394', '2.241', '1.96', 'stops']) expect(how).toContain(part);
+});
+
+test('the page says in words when the two verdicts differ', async ({ page }) => {
+	for (const id of MULTI_IDS) {
+		await ready(page, `./experiments/${id}`);
+		const metrics = await rows(page, HOLM_TABLE);
+		expect(metrics, id).toHaveLength(4);
+		const changed = metrics.filter((row) => row[4] !== row[5]).map((row) => row[0]);
+		expect(await text(page, 'holm'), id).toBe(
+			changed.length === 0
+				? 'The Holm correction changes no verdict here.'
+				: `The Holm correction changes ${changed.length} of 4 verdicts: ${changed.join('; ')}.`
+		);
+	}
+});
+
+test('an experiment with one metric has no multi-metric section', async ({ page }) => {
+	for (const id of ['ab-01', 'mr-01']) {
+		await ready(page, `./experiments/${id}`);
+		await expect(page.getByRole('heading', { level: 1 })).not.toHaveText('');
+		await expect(page.getByRole('heading', { name: 'Several metrics' })).toHaveCount(0);
+		await expect(page.getByRole('table', { name: HOLM_TABLE })).toHaveCount(0);
+	}
 });

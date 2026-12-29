@@ -2,7 +2,9 @@
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { abMethods, analyseAb, analyseModelRun } from '#lib/core/analysis.ts';
+	import { EXTRA } from '#lib/core/extra.ts';
 	import { AB_METRIC, EXPERIMENTS, MODEL_RUN_METRIC } from '#lib/core/generator.ts';
+	import { Z_HOLM, holm } from '#lib/core/holm.ts';
 	import { BOOTSTRAP_RESAMPLES, CHI2_1DF_001, fmt, width } from '#lib/core/stats.ts';
 	import IntervalChart from '#lib/ui/IntervalChart.svelte';
 
@@ -35,6 +37,16 @@
 				]
 			: []
 	);
+	// Only six experiments carry more than one metric; the primary metric comes first.
+	const several = $derived(
+		experiment?.kind === 'ab' && Object.hasOwn(EXTRA, experiment.id)
+			? holm([
+					{ name: AB_METRIC, control: experiment.control.y, treatment: experiment.treatment.y },
+					...EXTRA[experiment.id]
+				])
+			: null
+	);
+	const changed = $derived(several ? several.filter((row) => row.differs).map((row) => row.name) : []);
 	const runs = $derived(
 		experiment?.kind === 'model-run' ? { experiment, reading: analyseModelRun(experiment) } : null
 	);
@@ -157,6 +169,53 @@
 				Failed: the split differs from the intended one.
 			{/if}
 		</p>
+
+		{#if several}
+			<h2>Several metrics</h2>
+
+			<div class="scroll">
+				<table>
+					<caption>Metrics with and without the Holm correction</caption>
+					<thead>
+						<tr>
+							<th scope="col">Metric</th>
+							<th scope="col">Difference</th>
+							<th scope="col">95% lower</th>
+							<th scope="col">95% upper</th>
+							<th scope="col">Unadjusted verdict</th>
+							<th scope="col">Holm-adjusted verdict</th>
+						</tr>
+					</thead>
+					<tbody>
+						{#each several as { name, diff, unadjusted, adjusted } (name)}
+							<tr>
+								<th scope="row">{name}</th>
+								<td>{fmt(diff.estimate)}</td>
+								<td>{fmt(diff.lower)}</td>
+								<td>{fmt(diff.upper)}</td>
+								<td>{unadjusted}</td>
+								<td>{adjusted}</td>
+							</tr>
+						{/each}
+					</tbody>
+				</table>
+			</div>
+
+			<p data-testid="holm">
+				{changed.length === 0
+					? 'The Holm correction changes no verdict here.'
+					: `The Holm correction changes ${changed.length} of ${several.length} verdicts: ${changed.join('; ')}.`}
+			</p>
+
+			<p data-testid="holm-how">
+				Reading {several.length} metrics, each at 95%, gives more chances of a false positive than
+				reading one. The Holm correction takes the metrics from the strongest evidence to the weakest
+				and asks more of the strongest: the interval must exclude zero at the critical value
+				{Z_HOLM[4]} for the first, then {Z_HOLM[3]}, {Z_HOLM[2]} and {Z_HOLM[1]} in turn. It stops at
+				the first metric that fails, and that metric and every weaker one are read as not
+				distinguishable from noise. The interval shown for each metric is the unadjusted one.
+			</p>
+		{/if}
 	{:else if runs}
 		<p data-testid="verdict">
 			{runs.reading.verdict}. This reading pairs the two configurations seed by seed.

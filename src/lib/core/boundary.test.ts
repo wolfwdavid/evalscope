@@ -52,6 +52,42 @@ describe('only the generator reads the true effects', () => {
 	});
 });
 
+const EXTRA_TRUTH = "import { EXTRA_TRUTH } from '#lib/data/extra-truth.ts';";
+
+describe('only the extra metrics generator reads their true effects', () => {
+	for (const filePath of [
+		'src/lib/core/holm.ts',
+		'src/lib/core/analysis.ts',
+		'src/lib/core/paste.ts',
+		'src/routes/experiments/[id]/probe.ts',
+		'src/lib/ui/probe.ts',
+		'e2e/probe.ts'
+	]) {
+		it(`${filePath} may not import the extra truth record`, probe, async () => {
+			expect(await banned(EXTRA_TRUTH, filePath)).toBe(true);
+		});
+	}
+
+	it('a relative spelling is caught too', probe, async () => {
+		expect(
+			await banned("import { EXTRA_TRUTH } from '../data/extra-truth.ts';", 'src/lib/core/holm.ts')
+		).toBe(true);
+	});
+
+	for (const filePath of ['src/lib/core/extra.ts', 'src/lib/core/extra.test.ts']) {
+		it(`${filePath} may import the extra truth record`, probe, async () => {
+			expect(await banned(EXTRA_TRUTH, filePath)).toBe(false);
+		});
+	}
+
+	it('extra.ts still may not import the framework or the calibration', probe, async () => {
+		expect(await banned("import { page } from '$app/state';", 'src/lib/core/extra.ts')).toBe(true);
+		expect(
+			await banned("import { calibrate } from './calibration.ts';", 'src/lib/core/extra.ts')
+		).toBe(true);
+	});
+});
+
 const CALIBRATION = "import { calibrate } from '#lib/core/calibration.ts';";
 
 describe('only the calibration tests run the simulation with its known effects', () => {

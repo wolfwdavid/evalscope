@@ -26,8 +26,8 @@ const CORE_IMPORTS = {
 };
 
 const TRUTH_IMPORTS = {
-	group: ['**/truth.ts'],
-	message: 'Only the generator reads the true effects.'
+	group: ['**/truth.ts', '**/extra-truth.ts'],
+	message: 'Only the generators read the true effects.'
 };
 
 const CALIBRATION_IMPORTS = {
@@ -37,7 +37,13 @@ const CALIBRATION_IMPORTS = {
 
 const CALIBRATION_TESTS = ['src/lib/core/calibration.test.ts', 'src/lib/core/results.test.ts'];
 
-const GENERATOR_FILES = ['src/lib/core/generator.ts', 'src/lib/core/generator.test.ts'];
+// The bundled experiments' generator and the generator of the extra metrics.
+const GENERATOR_FILES = [
+	'src/lib/core/generator.ts',
+	'src/lib/core/generator.test.ts',
+	'src/lib/core/extra.ts',
+	'src/lib/core/extra.test.ts'
+];
 
 export default tseslint.config(
 	{
