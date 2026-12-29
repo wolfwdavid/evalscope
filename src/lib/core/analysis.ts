@@ -1,5 +1,17 @@
 import type { AbExperiment, Experiment, ModelRunExperiment } from './generator.ts';
-import { diffInterval, mean, meanInterval, round2, srm, type Interval } from './stats.ts';
+import { stream } from './random.ts';
+import {
+	bootstrapInterval,
+	cupedInterval,
+	diffInterval,
+	mean,
+	meanInterval,
+	pairedInterval,
+	round2,
+	srm,
+	type CupedInterval,
+	type Interval
+} from './stats.ts';
 
 // Readings and verdicts. Every verdict is read from the rounded bounds, so a shown interval
 // and its verdict cannot disagree.
@@ -13,7 +25,22 @@ export type AbReading = {
 	warning: string | null;
 	naive: string;
 };
-export type ModelRunReading = { a: Interval; b: Interval; verdict: string };
+// overlap reads the two configurations as separate intervals; verdict reads the paired
+// difference. singles[i] is what seed i + 1 says alone, and disagree counts the seeds whose
+// direction differs from the direction of the verdict.
+export type ModelRunReading = {
+	a: Interval;
+	b: Interval;
+	overlap: string;
+	diffs: number[];
+	paired: Interval;
+	verdict: string;
+	singles: string[];
+	disagree: number | null;
+};
+
+// The bootstrap of bundled experiment number n is drawn from the stream seeded with this plus n.
+export const BUNDLED_BOOTSTRAP_SEED = 20261300;
 
 const NOT_DEFINED = 'Not defined: too little data or no variation';
 const SRM_WARNING =
@@ -38,7 +65,7 @@ function naiveReading(estimate: number | null): string {
 	return 'Naive reading: the means are equal';
 }
 
-// Uses the metric only; the pre-experiment covariate is not read here.
+// Uses the metric only; the pre-experiment covariate is read by abMethods below.
 export function analyseAb(e: AbExperiment): AbReading {
 	const diff = diffInterval(e.control.y, e.treatment.y);
 	const check = srm(e.control.y.length, e.treatment.y.length);
@@ -53,15 +80,46 @@ export function analyseAb(e: AbExperiment): AbReading {
 	};
 }
 
+// The two other interval methods of an A/B page. Kept out of analyseAb so that the list page,
+// which reads every experiment, runs no bootstrap.
+export function abMethods(e: AbExperiment): { bootstrap: Interval; cuped: CupedInterval } {
+	const pick = stream(BUNDLED_BOOTSTRAP_SEED + Number(e.id.slice(3)));
+	return {
+		bootstrap: bootstrapInterval(e.control.y, e.treatment.y, pick),
+		cuped: cupedInterval(e.control, e.treatment)
+	};
+}
+
+const HIGHER = 'B is higher';
+const LOWER = 'B is lower';
+const NONE = 'No difference';
+
 export function analyseModelRun(e: ModelRunExperiment): ModelRunReading {
 	const a = meanInterval(e.a);
 	const b = meanInterval(e.b);
-	let verdict = 'Intervals overlap: no difference can be claimed from them';
+	let overlap = 'Intervals overlap: no difference can be claimed from them';
 	if (a.lower === null || a.upper === null || b.lower === null || b.upper === null) {
-		verdict = NOT_DEFINED;
-	} else if (a.upper < b.lower) verdict = 'Intervals do not overlap: B is higher';
-	else if (b.upper < a.lower) verdict = 'Intervals do not overlap: B is lower';
-	return { a, b, verdict };
+		overlap = NOT_DEFINED;
+	} else if (a.upper < b.lower) overlap = 'Intervals do not overlap: B is higher';
+	else if (b.upper < a.lower) overlap = 'Intervals do not overlap: B is lower';
+
+	const paired = pairedInterval(e.a, e.b);
+	const diffs = paired.estimate === null ? [] : e.a.map((value, i) => e.b[i] - value);
+	const singles = diffs.map((d) => (d > 0 ? HIGHER : d < 0 ? LOWER : NONE));
+	if (paired.lower === null || paired.upper === null) {
+		return { a, b, overlap, diffs, paired, verdict: NOT_DEFINED, singles, disagree: null };
+	}
+	const all = paired.lower > 0 ? HIGHER : paired.upper < 0 ? LOWER : NONE;
+	return {
+		a,
+		b,
+		overlap,
+		diffs,
+		paired,
+		verdict: all === NONE ? 'Not distinguishable from noise' : `Distinguishable from noise: ${all}`,
+		singles,
+		disagree: singles.filter((single) => single !== all).length
+	};
 }
 
 export function verdictOf(e: Experiment): { verdict: string; warning: string | null } {

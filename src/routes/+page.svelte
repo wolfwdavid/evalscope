@@ -19,8 +19,8 @@
 
 <p>
 	How to read the verdict: for an A/B test, it says whether the 95% interval of the difference in
-	means (normal approximation) excludes zero. For model runs, it says whether the two
-	configurations' 95% intervals across 5 seeds overlap.
+	means (normal approximation) excludes zero. For model runs, it says whether the 95% interval
+	of the paired difference between the two configurations across 5 seeds excludes zero.
 </p>
 
 <div class="scroll">
